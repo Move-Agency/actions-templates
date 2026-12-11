@@ -22,6 +22,11 @@ on:
         required: false
         type: string
         default: '64M'
+      influxdb-sections:
+        required: false
+        type: string
+        default: ''
+        description: 'Space separated names of nested InfluxDB config sections (e.g. "analytics log" for influxdb.analytics and influxdb.log). Leave empty for a flat influxdb config.'
     secrets:
       SLACK_WEBHOOK_URL:
         required: false
@@ -79,7 +84,20 @@ jobs:
       - name: Prepare InfluxDB
         env:
           INFLUXDB_PORT: ${{ job.services.influxdb.ports['8086'] }}
+          INFLUXDB_SECTIONS: ${{ inputs.influxdb-sections }}
         run: |
+          # Environment overrides pointing the application at this InfluxDB, one set per config section
+          : > "${RUNNER_TEMP}/influxdb.env"
+          for section in ${INFLUXDB_SECTIONS:-''}; do
+            prefix="${PROJECT_NAME^^}_INFLUXDB${section:+_${section^^}}"
+            {
+              echo "${prefix}_HOST=127.0.0.1"
+              echo "${prefix}_PORT=${INFLUXDB_PORT}"
+              echo "${prefix}_SSL=0"
+              echo "${prefix}_DATABASE=${INFLUXDB_DATABASE}"
+            } >> "${RUNNER_TEMP}/influxdb.env"
+          done
+
           # The database name differs per project, so it is overridden below.
           # The application logs using the '3m' and '8d' retention policies.
           curl -sSf -XPOST "http://127.0.0.1:${INFLUXDB_PORT}/query" \
@@ -138,12 +156,11 @@ jobs:
           ENVIRONMENT: ci
           PHP_MEMORY_LIMIT: ${{ inputs.php-cron-memory-limit }}
           MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
-          INFLUXDB_PORT: ${{ job.services.influxdb.ports['8086'] }}
         run: |
-          export "${PROJECT_NAME^^}_INFLUXDB_HOST=127.0.0.1"
-          export "${PROJECT_NAME^^}_INFLUXDB_PORT=${INFLUXDB_PORT}"
-          export "${PROJECT_NAME^^}_INFLUXDB_SSL=0"
-          export "${PROJECT_NAME^^}_INFLUXDB_DATABASE=${INFLUXDB_DATABASE}"
+          set -a
+          # shellcheck disable=SC1091
+          . "${RUNNER_TEMP}/influxdb.env"
+          set +a
           export "${PROJECT_NAME^^}_DATABASE_RWHOST=127.0.0.1"
           export "${PROJECT_NAME^^}_DATABASE_ROHOST=127.0.0.1"
           export "${PROJECT_NAME^^}_DATABASE_PORT=${MYSQL_PORT}"
@@ -156,7 +173,6 @@ jobs:
       - name: Start API container
         env:
           MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
-          INFLUXDB_PORT: ${{ job.services.influxdb.ports['8086'] }}
           IMAGE_SHA: ${{ github.sha }}
           PHP_MEMORY_LIMIT: ${{ inputs.php-api-memory-limit }}
         run: |
@@ -165,10 +181,7 @@ jobs:
             --network host \
             -v "${PROJECT_NAME}-php-socket:/php-socket" \
             -e ENVIRONMENT=ci \
-            -e "${PROJECT_NAME^^}_INFLUXDB_HOST=127.0.0.1" \
-            -e "${PROJECT_NAME^^}_INFLUXDB_PORT=${INFLUXDB_PORT}" \
-            -e "${PROJECT_NAME^^}_INFLUXDB_SSL=0" \
-            -e "${PROJECT_NAME^^}_INFLUXDB_DATABASE=${INFLUXDB_DATABASE}" \
+            --env-file "${RUNNER_TEMP}/influxdb.env" \
             -e "PHP_MEMORY_LIMIT=${PHP_MEMORY_LIMIT}" \
             -e "${PROJECT_NAME^^}_DATABASE_RWHOST=127.0.0.1" \
             -e "${PROJECT_NAME^^}_DATABASE_ROHOST=127.0.0.1" \
